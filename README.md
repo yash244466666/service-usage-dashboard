@@ -1,15 +1,28 @@
 # Service Pulse
 
-A one-screen operations dashboard built from thirty days of service usage. It turns 241 imperfect daily records into a morning read on error rate, latency, spend, and what changed.
+A one-page dashboard for 30 days of service usage. It's built for an operations lead who has ten minutes in the morning and needs to know three things: are we failing, are we slow, and what does it cost?
 
 **Live demo:** <https://yash244466666.github.io/service-usage-dashboard/>  
-**Stack:** Next.js 16 (App Router) · React 19 · Tailwind CSS 4 · TypeScript. No database, no external services, no secrets.
+**Code:** <https://github.com/yash244466666/service-usage-dashboard>  
+**Stack:** Next.js 16, React 19, Tailwind CSS 4, TypeScript. No database and no secrets.
 
 [![Deploy to GitHub Pages](https://github.com/yash244466666/service-usage-dashboard/actions/workflows/pages.yml/badge.svg)](https://github.com/yash244466666/service-usage-dashboard/actions/workflows/pages.yml)
 
 ![Service Pulse dashboard](docs/dashboard.png)
 
 <sub>Light theme at 1440px. Dark: [`docs/dashboard-dark.png`](docs/dashboard-dark.png) · Mobile: [`docs/dashboard-mobile.png`](docs/dashboard-mobile.png).</sub>
+
+## The short version
+
+The page shows three numbers, each compared with the period before it:
+
+- **Error rate** — errors divided by requests.
+- **Median p95** — a typical service's p95 latency. p95 means 95% of requests finish faster than that number. I didn't average percentiles across services; that would be misleading.
+- **Spend** — the sum of daily estimated cost, including credits.
+
+Below that is a daily trend chart and a sortable table of all eight services. A generated **Morning brief** calls out what changed on its own — in this data, `search` got worse while the rest of the fleet stayed steady.
+
+You can filter by service and date range, search the service table, and share the current view with a link.
 
 ## Run it
 
@@ -19,7 +32,7 @@ Requires Node.js 20.9 or newer.
 ./run.sh
 ```
 
-That installs dependencies if needed, builds, and serves the dashboard plus the dynamic API at <http://localhost:3000>. Set `PORT` to use a different port:
+That installs dependencies, builds the app, and starts it at <http://localhost:3000>. Change the port if you like:
 
 ```bash
 PORT=8080 ./run.sh
@@ -32,97 +45,42 @@ npm install
 npm run dev
 ```
 
-Tests and checks:
+Checks:
 
 ```bash
-npm test          # 14 pipeline + API tests
+npm test          # 14 data and API tests
 npm run typecheck
 npm run build
 ```
 
-## GitHub Pages
+> **Live demo vs. local:** GitHub Pages can only serve static files. The live page runs the same data pipeline in your browser, so all filters work without a server. The real, queryable API runs with `./run.sh`.
 
-The live demo is a static export. GitHub Pages cannot execute a Next.js route handler, so the Pages build moves the API route aside and ships the page with the same pure pipeline running in the browser. That is why the demo filters instantly and works offline of any server.
+## What I found in the data
 
-```bash
-npm run build:pages   # writes out/ with basePath /service-usage-dashboard
-```
+The file had 241 rows. Eight services over 30 days should be 240 service-days, so I profiled it before building anything. Five things needed a decision:
 
-The workflow at `.github/workflows/pages.yml` runs typecheck, tests, the static build, and the Pages deployment on every push to `main`. The full queryable API remains available in the server build described above.
+- **One exact duplicate** — `payments-api` on 12 Oct. Dropped the second copy.
+- **One mislabeled record** — `Payments-API` on 19 Oct. `web-gateway` was the only service missing that day, the region matched, and the row's 588,035 requests were close to web-gateway's 583,390 median, not payments-api's 89,670. I reassigned it to `web-gateway`. If I had simply lowercased the label, payments would look about 7× too high on the 19th, and web-gateway would show a false 21% traffic jump.
+- **Two missing p95 values** — `media-resize` on 5 Oct and `auth-api` on 15 Oct. I kept the rows so requests, errors, and cost stayed correct, and left gaps in the latency chart.
+- **One negative cost** — `search` on 9 Oct, −$130.28. I kept it as a credit/refund and flagged it.
+- **Invalid rows** — rejected with a reason and listed. There were none in this snapshot.
 
-## What is where
+The result is **240 of 240 service-days present**. The relabel rule only fires when one service is clearly missing, the region matches, and the volume is much closer to that service than to the label it arrived with. Anything weaker is dropped and reported, not guessed. Every edit is visible in the page's **Data quality** panel and in the API response.
 
-| Path | Purpose |
-| --- | --- |
-| `src/lib/pipeline.ts` | Pure data handling: validation, repairs, filtering, aggregation, insights |
-| `src/lib/dataset.ts` | The single snapshot import used by both the server and the browser build |
-| `src/app/api/dashboard/route.ts` | Dynamic JSON API, query validation, 400/500 handling |
-| `src/app/page.tsx` | Server-renders the initial dashboard from the cleaned data |
-| `src/components/` | Client dashboard, chart, table, insight cards, quality disclosure |
-| `scripts/build-pages.sh` | Static export for GitHub Pages; temporarily excludes the API route |
-| `tests/pipeline.test.ts` | Tests over the real snapshot and synthetic bad rows |
-| `data/service-usage.json` | Source snapshot (SHA-256 `b819e48538d09905f4a7a8b7c9cafab2da390ae0dc642480c698ec87220412c3`) |
+## The Morning brief
 
-The page is server-rendered with the initial 7-day view. Filter changes run `buildDashboard` in the browser against the same snapshot, so the headline cards, chart, table, and URL update without a round trip. The server build also exposes the same logic through `/api/dashboard` for integrations; the two paths cannot disagree because they share the pipeline.
+The brief always compares the latest 7 days with the 7 before them, regardless of the filters. It is the part of the page that answers "what changed while I was away?"
 
-## The numbers
+In this dataset it says:
 
-The three headline cards are:
+- **`search` is degrading** — error rate went from 0.84% to 2.70%, and p95 from 264 ms to 1,102 ms. The latest day is 3.59% errors and 1,389 ms.
+- **The fleet is up 0.26 pp overall** — almost entirely because of `search`; the other seven services stayed within 0.10 pp.
 
-1. **Error rate** — total errors ÷ total requests across the selected range.
-2. **Median p95** — the median of per-service daily p95 values. I deliberately did not average percentiles across services; that needs request-level histograms. The table shows every service's own p95, and the card names the slowest service in the range.
-3. **Spend** — sum of daily `cost_usd`. It is an estimate from the source, and credits are included.
-
-Each headline compares the selected range with the immediately preceding range of equal length, and the comparison line shows the prior value. The default is the latest 7 days so the headline cards and the Morning brief describe the same window; 14- and 30-day views are one click away. The service filter applies to the headline cards and the trend chart. The table always shows all eight services so it can act as a navigator; the focused row is highlighted.
-
-The **Morning brief** is intentionally fleet-wide and independent of the filters. It always compares the latest seven complete days with the seven before them, then ranks the signals. That gives the page a stable answer to "what changed while I was away?" even while someone is drilling into a service or date range.
-
-## Interface details
-
-- **Shareable views.** Every filter change is written to the URL (`?service=search&from=…&to=…`), and the page reads that URL on mount. The filter bar has **Copy link** and a **Reset** action when the view is not the default.
-- **Service search.** The Services card has a table-local finder across service names and regions; the global service selector still drives the headline metrics.
-- **Mobile-first table.** Small screens get tappable service cards with the same metrics, deltas, and sparklines instead of a clipped six-column table.
-- **Honest chart axes.** Error rate and spend stay zero-based. p95 and request volume use a padded axis so week-to-week movement is visible, with a note stating where the axis starts and no area fill when it is zoomed.
-- **No loading states.** Filtering is local computation, so there is no spinner, stale-data flash, or failed request in the demo.
-- **Data-quality trail.** The footer disclosure lists every row-level adjustment and the coverage counts, and every API response carries the same `quality` block.
-
-## Data decisions
-
-The source has **241 rows**. After cleaning it has **240 service-days: 8 services × 30 days, complete coverage**.
-
-| Issue found | What I did | Why |
-| --- | --- | --- |
-| Exact duplicate: `payments-api`, 2026-10-12 | Dropped the second copy | Same service-day, every field identical |
-| Orphan label: `Payments-API`, 2026-10-19, 588,035 requests | Reassigned to `web-gateway` | `web-gateway` is the only recurring service missing that day; the region matches; 588,035 sits next to web-gateway's ~583,390 median and far from payments-api's ~89,670. Without the repair, naive case-normalisation would make payments-api look ~7× higher on the 19th, while web-gateway would miss a day and show a false +21% traffic surge week over week |
-| Two rows with missing `p95_ms`: `media-resize` 2026-10-05, `auth-api` 2026-10-15 | Kept the rows; excluded those values from latency aggregates; the chart shows a gap | Dropping the whole row would understate requests, errors, and cost |
-| Negative cost: `search`, 2026-10-09, −$130.28 | Kept it in spend as a credit/refund; flagged it in the quality panel | Negative daily cost is valid accounting data; clipping it would misstate the total |
-| Invalid rows | Rejected with a field-level reason, logged | Better to lose a provably bad row than poison every aggregate |
-| Missing service-days | A gap in the trend; coverage is shown | No invented data |
-
-The relabel rule is deliberately conservative. It fires only when all of these hold:
-
-- the row's normalized label collides with an existing service-day;
-- exactly one **recurring** service has no record on that date;
-- the row's region matches that service's usual region;
-- the row's request volume is within about 4× of the missing service's median and at least 2× closer (on a log scale) than the service it arrived under.
-
-Anything weaker is dropped as a conflict and reported, never guessed. The full list of edits is in the dashboard's **Data quality** disclosure and in every API response under `quality.adjustments`.
-
-Validation also covers: real ISO dates, non-empty service labels, non-negative integer request/error counts, non-negative or null `p95_ms`, finite `cost_usd` (negative allowed), and numeric strings for numeric fields. In this snapshot no rows fail validation.
-
-## What the page points out on its own
-
-The watchlist is generated from the cleaned data by the same pipeline:
-
-- **`search` is degrading** — error rate 0.84% → 2.70% and p95 264 ms → 1,102 ms over the latest seven days; the latest day is 3.59% errors and 1,389 ms p95.
-- **Fleet error rate is up 0.26 pp** — the increase is concentrated in search; the other seven services stayed within 0.10 pp.
-- Latency and traffic signals are generated by the same rules (p95 +20%, or requests +10% with unit cost stable), but neither fires in this snapshot.
-
-The insight thresholds are in `buildInsights` in `src/lib/pipeline.ts` and covered by tests. The search degradation is the clear signal in this dataset; the page does not need to invent a second one.
+The headline cards default to the **latest 7 days** too, so the cards and the brief agree. The 14- and 30-day views are one click away.
 
 ## API
 
-The dynamic API is available in the server build (`./run.sh`), not on the GitHub Pages static demo:
+The dynamic API runs in the server build:
 
 ```bash
 curl 'http://localhost:3000/api/dashboard?service=search&from=2026-10-24&to=2026-10-30'
@@ -130,38 +88,57 @@ curl 'http://localhost:3000/api/dashboard?service=search&from=2026-10-24&to=2026
 
 `GET /api/dashboard`
 
-| Parameter | Accepted | Default |
-| --- | --- | --- |
-| `service` | `all`, or a service name (case-insensitive) | `all` |
-| `from` | `YYYY-MM-DD` | 6 days before `to` |
-| `to` | `YYYY-MM-DD` | latest date in the snapshot |
+- `service` — `all` or a service name, case-insensitive. Defaults to all.
+- `from` / `to` — `YYYY-MM-DD`. Defaults to the latest 7 days.
+- Invalid input returns HTTP 400 with a short `error` message.
 
-The response contains `catalog`, `query` (including the previous comparison window), `kpis`, `series`, `serviceRows`, `insights`, and `quality`. Invalid input returns HTTP 400 with `{ "error": "..." }`; the range is capped at 366 days.
+The response includes the headline numbers, daily series, per-service rows, the generated insights, and the data-quality report.
 
-## Tests
+## How it fits together
 
-`npm test` runs 14 tests with Vitest, including:
+| File | What it does |
+| --- | --- |
+| `src/lib/pipeline.ts` | Validates the rows, makes the repairs, filters, aggregates, and generates insights |
+| `src/lib/dataset.ts` | The one snapshot import used by both server and browser |
+| `data/service-usage.json` | The 241-row source snapshot |
+| `src/app/api/dashboard/route.ts` | The dynamic JSON API |
+| `src/app/page.tsx` and `src/components/` | The page, chart, table, brief, and quality panel |
+| `tests/pipeline.test.ts` | Tests against the real snapshot and deliberately broken rows |
+| `scripts/build-pages.sh` | Builds the static GitHub Pages version |
 
-- the real snapshot: 241 → 240 rows, duplicate removal, the `Payments-API` → `web-gateway` repair, missing-p95 retention, negative-cost retention;
-- totals reconciled between the KPI payload and the per-service table;
-- the default 7-day window and the same search error rate shown in the watchlist;
-- service and date filtering, including case-insensitive service names and the 30-day no-prior-period case;
-- p95 gaps in the series without dropping the row;
-- the generated `search` degradation, fleet, and "no false volume surge" insights;
-- invalid rows, malformed dates/counts, and non-array input;
-- a direct call to the API route for 200 and 400 paths.
+The first page load is server-rendered. After that, filters run in the browser using the same pipeline, which is why the demo works on GitHub Pages and feels instant.
 
-The static export and the page were also exercised in a headless browser: service filter, 7/14/30-day presets, table search, copy link, reset, deep links, chart toggle, mobile card layout, console errors, and page-level overflow. That browser pass is not committed as a test because it needs a browser binary; the committed suite covers the data and API.
+## Deployment
+
+The live site is a static export:
+
+```bash
+npm run build:pages
+```
+
+The Pages build temporarily excludes the API route, because GitHub Pages can't run server code. The workflow in `.github/workflows/pages.yml` runs typecheck, tests, the static build, and the deployment on every push to `main`.
+
+## Tests and checks
+
+`npm test` runs 14 Vitest tests covering:
+
+- the 241 → 240 cleanup, duplicate removal, label repair, missing p95, and negative cost;
+- totals matching between the headline cards and the service table;
+- service and date filtering, including case-insensitive names;
+- the `search` degradation and the absence of a false traffic spike;
+- invalid rows, bad dates/counts, and non-array input;
+- the API's 200 and 400 paths.
+
+I also checked the real page in a headless browser at desktop and mobile sizes: filtering, date presets, table search, copy link, reset, deep links, chart switching, console errors, and horizontal overflow. The live URL was then checked with the service filter, search, copy link, and mobile layout.
 
 ## One thing I'd change
 
-**Move the 19 October repair out of the dashboard and into ingestion.** A read-only dashboard should not be deciding which service owns a production record. The better system enforces a unique `(service_id, date)` contract upstream, has services emit an immutable canonical ID alongside the display name, and sends conflicting rows to a quarantine queue for a human or the owning team to resolve. This page would then read a table where every service-day is already unique and trustworthy.
+**Move the 19 October repair out of the dashboard and into ingestion.** A read-only page shouldn't be deciding which service owns a record. I'd enforce a unique `(service_id, date)` contract upstream and send conflicting rows to a quarantine queue. The current fix is deterministic, disclosed, and tested, but it's still an inference; the source system is the right place to resolve it.
 
-The heuristic here is deterministic and fully disclosed, and it is tested, but it is still an inference about ownership. Moving that inference to the source would let the dashboard stay a pure read path. As a smaller limit, the headline p95 is a median of per-service values, not a true fleet percentile; computing that properly would require request-level histograms or t-digests at ingestion.
+A smaller follow-up: store request-level histograms or t-digests so I can compute a true fleet p95, instead of showing the median of each service's p95.
 
-## Known limits
+## Limits
 
-- GitHub Pages hosts the static demo; the queryable API runs in the local/server build. This is a platform limitation, not a missing endpoint: the same page and the tested API ship from one codebase.
-- The snapshot is static; there is no ingestion or authentication. This is a read-only demo, not a production deployment.
-- The service finder filters the table locally. With a much larger fleet I would make the global service selector searchable too, and push filtering to the API rather than bundling the snapshot.
-- The watchlist thresholds are simple, explainable rules, not anomaly detection with seasonality. A 7-vs-7 comparison already handles the weekly shape visible in the data, but it will not catch a gradual drift hidden by a stable prior week.
+- The live demo is static; the queryable API runs locally or on any server.
+- There's no ingestion, authentication, or live data source. This is a read-only demo.
+- The watchlist uses simple, explainable thresholds. It handles the weekly shape in this data, but it won't catch a slow drift hidden by a stable previous week.
