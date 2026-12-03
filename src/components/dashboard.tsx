@@ -2,10 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { DashboardResponse, MetricKey } from "@/lib/types";
+import { rawDataset } from "@/lib/dataset";
+import { buildDashboard, QueryError } from "@/lib/pipeline";
 import {
   METRIC_LABELS,
   addDays,
-  daysInclusive,
   formatCompact,
   formatCurrency,
   formatDateLong,
@@ -21,6 +22,15 @@ import ServiceTable from "./service-table";
 import QualityPanel from "./quality-panel";
 
 const METRICS: MetricKey[] = ["errorRate", "p95", "cost", "requests"];
+const DEFAULT_RANGE_DAYS = 7;
+const STATIC_EXPORT = process.env.NEXT_PUBLIC_STATIC_EXPORT === "1";
+const REPO_URL = "https://github.com/yash244466666/service-usage-dashboard";
+
+type FilterInput = {
+  service?: string;
+  from?: string;
+  to?: string;
+};
 
 const fieldLabel =
   "block text-[10px] font-semibold uppercase tracking-[0.12em] text-muted";
@@ -65,22 +75,6 @@ function ChevronDown() {
   );
 }
 
-function Spinner() {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 16 16"
-      className="h-3 w-3 animate-spin"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-    >
-      <path d="M8 2.5a5.5 5.5 0 1 0 5.5 5.5" />
-    </svg>
-  );
-}
-
 function sparkTone(
   delta: number | null,
   meaningfulChange: number,
@@ -112,79 +106,147 @@ export default function Dashboard({ initialData }: DashboardProps) {
   const [from, setFrom] = useState(initialData.query.from);
   const [to, setTo] = useState(initialData.query.to);
   const [metric, setMetric] = useState<MetricKey>("errorRate");
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [reloadToken, setReloadToken] = useState(0);
-  const didMount = useRef(false);
+  const [copied, setCopied] = useState(false);
+  const urlHydrated = useRef(false);
+  const copyTimer = useRef<number | null>(null);
+
+  const latest = initialData.catalog.latest;
+  const defaultTo = latest;
+  const defaultFrom = addDays(defaultTo, -(DEFAULT_RANGE_DAYS - 1));
+
+  function syncUrl(next: { service: string; from: string; to: string }) {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    if (next.service === "all") {
+      url.searchParams.delete("service");
+    } else {
+      url.searchParams.set("service", next.service);
+    }
+    if (next.from === defaultFrom && next.to === defaultTo) {
+      url.searchParams.delete("from");
+      url.searchParams.delete("to");
+    } else {
+      url.searchParams.set("from", next.from);
+      url.searchParams.set("to", next.to);
+    }
+    if ([...url.searchParams.keys()].length === 0) url.search = "";
+    window.history.replaceState(null, "", url);
+  }
+
+  function applyFilters(next: FilterInput, updateUrl = true) {
+    const nextService = next.service ?? service;
+    const nextFrom = next.from ?? from;
+    const nextTo = next.to ?? to;
+
+    try {
+      const nextData = buildDashboard(rawDataset, {
+        service: nextService,
+        from: nextFrom,
+        to: nextTo,
+      });
+      setData(nextData);
+      setService(nextData.query.service);
+      setFrom(nextData.query.from);
+      setTo(nextData.query.to);
+      setError(null);
+      setCopied(false);
+      if (updateUrl) syncUrl(nextData.query);
+    } catch (caught) {
+      setError(
+        caught instanceof QueryError
+          ? caught.message
+          : "The view could not be built.",
+      );
+    }
+  }
 
   useEffect(() => {
-    if (!didMount.current) {
-      didMount.current = true;
+    if (urlHydrated.current) return;
+    urlHydrated.current = true;
+    const params = new URLSearchParams(window.location.search);
+    if ([...params.keys()].length === 0) return;
+
+    const nextService = params.get("service") ?? initialData.query.service;
+    const nextFrom = params.get("from") ?? initialData.query.from;
+    const nextTo = params.get("to") ?? initialData.query.to;
+    if (
+      nextService === initialData.query.service &&
+      nextFrom === initialData.query.from &&
+      nextTo === initialData.query.to
+    ) {
       return;
     }
 
-    const controller = new AbortController();
-    const params = new URLSearchParams({ from, to });
-    if (service !== "all") params.set("service", service);
+    // Runs once on mount so a static GitHub Pages build can honor a shared
+    // link without a server.
+    applyFilters(
+      { service: nextService, from: nextFrom, to: nextTo },
+      false,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-    setLoading(true);
-    setError(null);
+  useEffect(() => {
+    return () => {
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    };
+  }, []);
 
-    fetch(`/api/dashboard?${params.toString()}`, {
-      signal: controller.signal,
-      headers: { Accept: "application/json" },
-    })
-      .then(async (response) => {
-        const body = await response.json().catch(() => null);
-        if (!response.ok) {
-          throw new Error(
-            body?.error ?? `The API returned ${response.status}.`,
-          );
-        }
-        if (!controller.signal.aborted) setData(body);
-      })
-      .catch((caught: unknown) => {
-        if (controller.signal.aborted) return;
-        const message =
-          caught instanceof Error ? caught.message : "The request failed.";
-        setError(message);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
-
-    return () => controller.abort();
-  }, [service, from, to, reloadToken]);
-
-  const latest = data.catalog.latest;
   const presets = [7, 14, 30] as const;
-  const activeDays = daysInclusive(from, to);
+  const isDefaultView =
+    data.query.service === "all" &&
+    data.query.from === defaultFrom &&
+    data.query.to === defaultTo;
 
   function applyPreset(days: number) {
-    setTo(latest);
-    setFrom(addDays(latest, -(days - 1)));
+    applyFilters({ from: addDays(latest, -(days - 1)), to: latest });
   }
 
   function changeFrom(next: string) {
     if (!next) return;
-    setFrom(next);
-    if (next > to) setTo(next);
+    applyFilters({ from: next, to: next > to ? next : to });
   }
 
   function changeTo(next: string) {
     if (!next) return;
-    setTo(next);
-    if (next < from) setFrom(next);
+    applyFilters({ to: next, from: next < from ? next : from });
   }
 
-  const comparison = data.query.previous
+  function resetView() {
+    setMetric("errorRate");
+    applyFilters({ service: "all", from: defaultFrom, to: defaultTo });
+  }
+
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setCopied(true);
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setError("Could not copy the link. Copy it from the address bar.");
+    }
+  }
+
+  const previous = data.query.previous;
+  const comparison = previous
     ? `vs prior ${data.query.days} days`
     : "No earlier period to compare";
-  const comparisonTitle = data.query.previous
-    ? `Compared with ${formatRange(
-        data.query.previous.from,
-        data.query.previous.to,
-      )}`
+  const errorComparison =
+    previous && data.kpis.errorRate.previous !== null
+      ? `${comparison} · was ${formatPercent(data.kpis.errorRate.previous)}`
+      : comparison;
+  const p95Comparison =
+    previous && data.kpis.p95.previous !== null
+      ? `${comparison} · was ${formatMs(data.kpis.p95.previous)}`
+      : comparison;
+  const costComparison =
+    previous && data.kpis.cost.previous !== null
+      ? `${comparison} · was ${formatCurrency(data.kpis.cost.previous, 0)}`
+      : comparison;
+  const comparisonTitle = previous
+    ? `Compared with ${formatRange(previous.from, previous.to)}`
     : undefined;
 
   const worstP95 = [...data.serviceRows]
@@ -213,10 +275,7 @@ export default function Dashboard({ initialData }: DashboardProps) {
     data.query.service === "all" ? "All services" : data.query.service;
 
   return (
-    <main
-      className="mx-auto w-full max-w-7xl px-4 pb-16 pt-7 sm:px-6 sm:pt-9 lg:px-8"
-      aria-busy={loading}
-    >
+    <main className="mx-auto w-full max-w-7xl px-4 pb-16 pt-7 sm:px-6 sm:pt-9 lg:px-8">
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div className="flex items-start gap-3">
           <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-accent text-surface shadow-sm">
@@ -230,6 +289,14 @@ export default function Dashboard({ initialData }: DashboardProps) {
               <span className="rounded-full border border-line bg-surface px-2 py-0.5 text-[10px] font-medium text-muted">
                 30-day snapshot
               </span>
+              {STATIC_EXPORT ? (
+                <span
+                  className="rounded-full border border-line bg-surface px-2 py-0.5 text-[10px] font-medium text-muted"
+                  title="This GitHub Pages build computes filters in your browser. The queryable API runs with ./run.sh."
+                >
+                  static demo
+                </span>
+              ) : null}
             </div>
             <p className="mt-0.5 text-xs text-muted sm:text-sm">
               Error rate, latency and spend for eight production services.
@@ -259,12 +326,23 @@ export default function Dashboard({ initialData }: DashboardProps) {
               Data quality · {data.quality.adjustments.length}
             </a>
             <span aria-hidden="true">·</span>
-            <a
-              href="/api/dashboard"
-              className="font-mono underline-offset-4 hover:text-ink hover:underline"
-            >
-              /api
-            </a>
+            {STATIC_EXPORT ? (
+              <a
+                href={REPO_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="underline-offset-4 hover:text-ink hover:underline"
+              >
+                source
+              </a>
+            ) : (
+              <a
+                href="/api/dashboard"
+                className="font-mono underline-offset-4 hover:text-ink hover:underline"
+              >
+                /api
+              </a>
+            )}
           </div>
         </div>
       </header>
@@ -274,9 +352,23 @@ export default function Dashboard({ initialData }: DashboardProps) {
         <a href="#data-quality" className="underline underline-offset-4">
           Data quality · {data.quality.adjustments.length}
         </a>
-        <a href="/api/dashboard" className="font-mono underline underline-offset-4">
-          /api
-        </a>
+        {STATIC_EXPORT ? (
+          <a
+            href={REPO_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="underline underline-offset-4"
+          >
+            source
+          </a>
+        ) : (
+          <a
+            href="/api/dashboard"
+            className="font-mono underline underline-offset-4"
+          >
+            /api
+          </a>
+        )}
       </div>
 
       <section
@@ -290,7 +382,9 @@ export default function Dashboard({ initialData }: DashboardProps) {
               <span className="relative mt-1 block">
                 <select
                   value={service}
-                  onChange={(event) => setService(event.target.value)}
+                  onChange={(event) =>
+                    applyFilters({ service: event.target.value })
+                  }
                   className={`${fieldControl} min-w-[178px] appearance-none pr-8`}
                 >
                   <option value="all">All services</option>
@@ -331,7 +425,7 @@ export default function Dashboard({ initialData }: DashboardProps) {
             {service !== "all" ? (
               <button
                 type="button"
-                onClick={() => setService("all")}
+                onClick={() => applyFilters({ service: "all" })}
                 className="mb-0.5 inline-flex h-9 items-center gap-1 rounded-lg border border-line bg-surface px-3 text-xs font-medium text-muted transition-colors hover:border-line-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
               >
                 Clear focus
@@ -353,7 +447,8 @@ export default function Dashboard({ initialData }: DashboardProps) {
             >
               {presets.map((days) => {
                 const presetFrom = addDays(latest, -(days - 1));
-                const isActive = from === presetFrom && to === latest;
+                const isActive =
+                  data.query.from === presetFrom && data.query.to === latest;
                 return (
                   <button
                     key={days}
@@ -374,25 +469,70 @@ export default function Dashboard({ initialData }: DashboardProps) {
           </div>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line pt-2.5 text-[11px] text-muted">
+        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-line pt-2.5 text-[11px] text-muted">
           <span>
             Showing{" "}
-            <span className="font-medium text-ink">{formatRange(from, to)}</span>{" "}
-            · {activeDays} {activeDays === 1 ? "day" : "days"}
+            <span className="font-medium text-ink">
+              {formatRange(data.query.from, data.query.to)}
+            </span>{" "}
+            · {data.query.days} {data.query.days === 1 ? "day" : "days"}
           </span>
-          {data.query.previous ? (
+          {previous ? (
             <span title={comparisonTitle}>
-              compared with {formatRange(data.query.previous.from, data.query.previous.to)}
+              compared with {formatRange(previous.from, previous.to)}
             </span>
           ) : (
             <span>no earlier period available</span>
           )}
-          {loading ? (
-            <span className="inline-flex items-center gap-1.5 text-accent">
-              <Spinner />
-              Updating
-            </span>
-          ) : null}
+          <div
+            className="ml-auto flex items-center gap-1"
+            aria-live="polite"
+          >
+            <button
+              type="button"
+              onClick={copyLink}
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium text-muted transition-colors hover:bg-surface-2 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+            >
+              {copied ? (
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 12 12"
+                  className="h-3 w-3 text-good"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="m2.5 6.2 2.3 2.3 4.7-5" />
+                </svg>
+              ) : (
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 12 12"
+                  className="h-3 w-3"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <rect x="4" y="4" width="5.5" height="5.5" rx="1" />
+                  <path d="M8 4V3.2A1.2 1.2 0 0 0 6.8 2H3.2A1.2 1.2 0 0 0 2 3.2v3.6A1.2 1.2 0 0 0 3.2 8H4" />
+                </svg>
+              )}
+              {copied ? "Copied" : "Copy link"}
+            </button>
+            {!isDefaultView ? (
+              <button
+                type="button"
+                onClick={resetView}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium text-muted transition-colors hover:bg-surface-2 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+              >
+                Reset
+              </button>
+            ) : null}
+          </div>
         </div>
       </section>
 
@@ -401,14 +541,26 @@ export default function Dashboard({ initialData }: DashboardProps) {
           role="alert"
           className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/30 bg-danger-soft px-4 py-3 text-sm text-danger"
         >
-          <span>{error}</span>
-          <button
-            type="button"
-            onClick={() => setReloadToken((token) => token + 1)}
-            className="rounded-md border border-danger/30 bg-surface px-2.5 py-1 text-xs font-medium text-danger hover:bg-danger-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger/40"
-          >
-            Try again
-          </button>
+          <span>
+            <span className="font-medium">Could not apply that view.</span>{" "}
+            {error}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={resetView}
+              className="rounded-md border border-danger/30 bg-surface px-2.5 py-1 text-xs font-medium text-danger hover:bg-danger-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger/40"
+            >
+              Reset filters
+            </button>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              className="rounded-md px-2 py-1 text-xs font-medium text-danger hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger/40"
+            >
+              Dismiss
+            </button>
+          </div>
         </div>
       ) : null}
 
@@ -439,7 +591,7 @@ export default function Dashboard({ initialData }: DashboardProps) {
               key={insight.id}
               insight={insight}
               focusedService={service}
-              onFocus={setService}
+              onFocus={(name) => applyFilters({ service: name })}
             />
           ))}
           {data.insights.length === 0 ? (
@@ -487,7 +639,7 @@ export default function Dashboard({ initialData }: DashboardProps) {
                   )} requests`
             }
             hint="Total errors ÷ total requests in the selected range. The change is shown in percentage points versus the preceding range of equal length."
-            comparison={comparison}
+            comparison={errorComparison}
             sparkline={data.series.map((point) => point.errorRate)}
             sparkTone={sparkTone(data.kpis.errorRate.deltaPp, 0.05)}
           />
@@ -498,7 +650,7 @@ export default function Dashboard({ initialData }: DashboardProps) {
             deltaKind="pct"
             context={p95Context}
             hint="Median of per-service daily p95 values in the selected range. This is a typical value, not a traffic-weighted fleet percentile; the table shows each service."
-            comparison={comparison}
+            comparison={p95Comparison}
             sparkline={data.series.map((point) => point.p95)}
             sparkTone={sparkTone(data.kpis.p95.deltaPct, 10)}
           />
@@ -509,7 +661,7 @@ export default function Dashboard({ initialData }: DashboardProps) {
             deltaKind="pct"
             context={spendContext}
             hint="Sum of daily estimated cost in the selected range. Negative daily cost is kept in the total as a credit or refund."
-            comparison={comparison}
+            comparison={costComparison}
             sparkline={data.series.map((point) => point.cost)}
             sparkTone={sparkTone(data.kpis.cost.deltaPct, 10)}
           />
@@ -594,7 +746,7 @@ export default function Dashboard({ initialData }: DashboardProps) {
           {service !== "all" ? (
             <button
               type="button"
-              onClick={() => setService("all")}
+              onClick={() => applyFilters({ service: "all" })}
               className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2.5 py-1 text-[11px] font-medium text-accent transition-colors hover:bg-accent-soft/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
             >
               Focused: {service}
@@ -608,7 +760,7 @@ export default function Dashboard({ initialData }: DashboardProps) {
         <ServiceTable
           rows={data.serviceRows}
           focused={service}
-          onFocus={setService}
+          onFocus={(name) => applyFilters({ service: name })}
         />
 
         <div className="border-t border-line px-4 py-2.5 text-[11px] text-muted sm:px-5">
@@ -625,12 +777,23 @@ export default function Dashboard({ initialData }: DashboardProps) {
           cleaned records
         </span>
         <span className="flex items-center gap-2">
-          <a
-            href="/api/dashboard"
-            className="font-mono underline-offset-4 hover:text-ink hover:underline"
-          >
-            /api/dashboard
-          </a>
+          {STATIC_EXPORT ? (
+            <a
+              href={REPO_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="underline-offset-4 hover:text-ink hover:underline"
+            >
+              Static demo · API in the local build
+            </a>
+          ) : (
+            <a
+              href="/api/dashboard"
+              className="font-mono underline-offset-4 hover:text-ink hover:underline"
+            >
+              /api/dashboard
+            </a>
+          )}
           <span aria-hidden="true">·</span>
           <span>
             Snapshot {formatRange(data.catalog.from, data.catalog.to)}

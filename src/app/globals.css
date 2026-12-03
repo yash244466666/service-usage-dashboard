@@ -103,6 +103,15 @@ body {
   }
 }
 
+button:not(:disabled),
+[role="button"] {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+}
+
 summary {
   list-style: none;
 }

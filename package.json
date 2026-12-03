@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "build:pages": "bash scripts/build-pages.sh",
     "start": "next start",
     "test": "vitest run",
     "test:watch": "vitest",

@@ -29,7 +29,7 @@ const SOURCE = {
   url: "https://hiring.safeai.global/datasets/service-usage.json",
 } as const;
 
-const DEFAULT_RANGE_DAYS = 14;
+const DEFAULT_RANGE_DAYS = 7;
 const MAX_RANGE_DAYS = 366;
 
 /**

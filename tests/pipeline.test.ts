@@ -90,18 +90,18 @@ describe("source data repairs", () => {
 });
 
 describe("dashboard aggregation", () => {
-  it("defaults to the latest 14 days and reconciles totals with the service table", () => {
+  it("defaults to the latest 7 days and reconciles totals with the service table", () => {
     const dashboard = buildDashboard(rawData);
     expect(dashboard.query).toMatchObject({
       service: "all",
-      from: "2026-10-17",
+      from: "2026-10-24",
       to: "2026-10-30",
-      days: 14,
-      previous: { from: "2026-10-03", to: "2026-10-16" },
+      days: 7,
+      previous: { from: "2026-10-17", to: "2026-10-23" },
     });
-    expect(dashboard.series).toHaveLength(14);
-    expect(dashboard.series[0].date).toBe("2026-10-17");
-    expect(dashboard.series[13].date).toBe("2026-10-30");
+    expect(dashboard.series).toHaveLength(7);
+    expect(dashboard.series[0].date).toBe("2026-10-24");
+    expect(dashboard.series[6].date).toBe("2026-10-30");
     expect(dashboard.catalog.services).toHaveLength(8);
     expect(dashboard.serviceRows).toHaveLength(8);
 
@@ -112,7 +112,11 @@ describe("dashboard aggregation", () => {
     expect(dashboard.kpis.errors.value).toBe(errors);
     expect(dashboard.kpis.errorRate.value).toBeCloseTo(errors / requests, 10);
     expect(dashboard.kpis.cost.value).toBeCloseTo(cost, 1);
-    expect(dashboard.kpis.p95.sampleCount).toBe(112);
+    expect(dashboard.kpis.p95.sampleCount).toBe(56);
+
+    const search = dashboard.serviceRows.find((row) => row.name === "search");
+    expect(search?.errorRate).toBeCloseTo(0.02695, 4);
+    expect(search?.errorRateDeltaPp).toBeCloseTo(1.8546, 3);
   });
 
   it("filters every headline metric by service, case-insensitively", () => {

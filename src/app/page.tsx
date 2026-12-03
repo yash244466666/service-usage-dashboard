@@ -1,11 +1,9 @@
-import rawData from "../../data/service-usage.json";
 import { buildDashboard } from "@/lib/pipeline";
+import { rawDataset } from "@/lib/dataset";
 import Dashboard from "@/components/dashboard";
 
-export const dynamic = "force-dynamic";
-
 export default function Page() {
-  const initialData = buildDashboard(rawData);
+  const initialData = buildDashboard(rawDataset);
 
   return <Dashboard initialData={initialData} />;
 }

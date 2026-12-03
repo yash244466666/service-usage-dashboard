@@ -52,6 +52,36 @@ function metricDescription(metric: MetricKey, service: string): string {
   }
 }
 
+function niceStep(span: number, targetCount: number): number {
+  if (!Number.isFinite(span) || span <= 0) return 1;
+  const rough = span / Math.max(targetCount, 1);
+  const magnitude = 10 ** Math.floor(Math.log10(rough));
+  const normalized = rough / magnitude;
+  const step =
+    normalized <= 1
+      ? 1
+      : normalized <= 2
+        ? 2
+        : normalized <= 2.5
+          ? 2.5
+          : normalized <= 5
+            ? 5
+            : 10;
+  return step * magnitude;
+}
+
+function buildTicks(min: number, max: number, targetCount = 4): number[] {
+  const span = Math.max(max - min, Math.abs(max) * 0.05, 1e-9);
+  const step = niceStep(span, targetCount);
+  const start = Math.floor(min / step) * step;
+  const end = Math.ceil(max / step) * step;
+  const ticks: number[] = [];
+  for (let value = start; value <= end + step * 0.5; value += step) {
+    ticks.push(Number(value.toFixed(10)));
+  }
+  return ticks;
+}
+
 export default function TrendChart({ series, metric, service }: TrendChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
@@ -89,12 +119,36 @@ export default function TrendChart({ series, metric, service }: TrendChartProps)
 
   const rawMin = hasData ? Math.min(...numeric) : 0;
   const rawMax = hasData ? Math.max(...numeric) : 1;
-  const span = Math.max(rawMax - Math.min(0, rawMin), Math.abs(rawMax) * 0.08, 1e-9);
-  const domainMin =
-    metric === "cost" && rawMin < 0 ? rawMin - span * 0.08 : 0;
-  const domainMax = rawMax + span * 0.12;
-  const yMin = domainMin;
-  const yMax = domainMax;
+  const zoomedMetric = metric === "p95" || metric === "requests";
+
+  let domainMin = 0;
+  let domainMax = rawMax;
+  if (zoomedMetric && hasData) {
+    const rawSpan = Math.max(
+      rawMax - rawMin,
+      Math.abs(rawMax) * 0.04,
+      metric === "p95" ? 2 : 1,
+    );
+    domainMin = Math.max(0, rawMin - rawSpan * 0.18);
+    domainMax = rawMax + rawSpan * 0.18;
+  } else if (metric === "cost") {
+    const rawSpan = Math.max(
+      rawMax - Math.min(0, rawMin),
+      Math.abs(rawMax) * 0.08,
+      1e-9,
+    );
+    domainMin = rawMin < 0 ? rawMin - rawSpan * 0.08 : 0;
+    domainMax = rawMax + rawSpan * 0.12;
+  } else {
+    const rawSpan = Math.max(rawMax, Math.abs(rawMax) * 0.08, 1e-9);
+    domainMin = 0;
+    domainMax = rawMax + rawSpan * 0.12;
+  }
+
+  const tickValues = buildTicks(domainMin, domainMax, 5);
+  const yMin = tickValues[0];
+  const yMax = tickValues[tickValues.length - 1];
+  const axisZoomed = zoomedMetric && yMin > 0;
 
   const xAt = (index: number) =>
     series.length <= 1
@@ -132,11 +186,6 @@ export default function TrendChart({ series, metric, service }: TrendChartProps)
     [...segments].reverse().find((segment) => segment.length > 0)?.at(-1) ??
     null;
 
-  const tickCount = 4;
-  const tickValues = Array.from(
-    { length: tickCount + 1 },
-    (_, index) => yMin + ((yMax - yMin) * index) / tickCount,
-  );
   const labelCount =
     series.length === 0 ? 0 : Math.min(width < 520 ? 4 : 7, series.length);
   const labelIndexes = Array.from(
@@ -255,7 +304,7 @@ export default function TrendChart({ series, metric, service }: TrendChartProps)
           ) : null}
 
           {segments.map((segment, index) => {
-            const area = areaPath(segment);
+            const area = axisZoomed ? "" : areaPath(segment);
             return (
               <g key={`segment-${index}`}>
                 {area ? (
@@ -339,6 +388,13 @@ export default function TrendChart({ series, metric, service }: TrendChartProps)
       ) : (
         <div className="h-[300px]" />
       )}
+
+      {axisZoomed && hasData ? (
+        <p className="mt-1 px-2 text-[10px] text-muted">
+          Y-axis starts at {formatAxisValue(metric, yMin)} so the
+          week-to-week change stays visible.
+        </p>
+      ) : null}
 
       {hoveredPoint && hoverX !== null ? (
         <div

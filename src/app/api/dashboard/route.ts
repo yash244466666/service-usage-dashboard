@@ -1,4 +1,4 @@
-import rawData from "../../../../data/service-usage.json";
+import { rawDataset } from "@/lib/dataset";
 import { buildDashboard, QueryError } from "@/lib/pipeline";
 
 export const dynamic = "force-dynamic";
@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
-    const dashboard = buildDashboard(rawData, {
+    const dashboard = buildDashboard(rawDataset, {
       service: searchParams.get("service"),
       from: searchParams.get("from"),
       to: searchParams.get("to"),
